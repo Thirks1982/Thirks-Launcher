@@ -60,13 +60,6 @@ class LauncherActivity : Activity() {
     private var discoveryGeneration = 0
     private var selectedRow = "new"
     private var selectedService: String? = null
-    private val serviceApps = mapOf(
-        "Netflix" to listOf("com.netflix.ninja", "com.netflix.mediaclient"),
-        "Disney+" to listOf("com.disney.disneyplus"),
-        "Apple TV" to listOf("com.apple.atve.amazon.appletv", "com.apple.atve.androidtv.appletv"),
-        "HBO Max" to listOf("com.wbd.stream", "com.hbo.hbonow"),
-        "Paramount+" to listOf("com.cbs.app", "com.cbs.ott", "com.viacomcbs.paramountplus")
-    )
     private var carousel: Runnable? = null
     private var lastNavigation = 0L
 
@@ -738,13 +731,13 @@ class LauncherActivity : Activity() {
                         render()
                     }
                 }
-                if (service != null) setOnLongClickListener {
-                    val target = serviceApps[service].orEmpty().firstNotNullOfOrNull { pkg ->
-                        packageManager.getLeanbackLaunchIntentForPackage(pkg)
-                            ?: packageManager.getLaunchIntentForPackage(pkg)
+                if (card != null) setOnLongClickListener {
+                    if (card.expires <= System.currentTimeMillis()) {
+                        refreshDiscovery()
+                        toast("Refresh this Hub in ThirksIPTV")
+                    } else {
+                        launch(card.hubIntent())
                     }
-                    if (target != null) launch(target)
-                    else toast("No installed $service app found")
                     true
                 }
             }
