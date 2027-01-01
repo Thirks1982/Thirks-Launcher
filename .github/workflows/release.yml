@@ -1,0 +1,57 @@
+name: Publish ThirksLauncher
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Build, verify and publish
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LAUNCHER_KEYSTORE_BASE64 }}
+          LAUNCHER_STORE_PASSWORD: ${{ secrets.LAUNCHER_STORE_PASSWORD }}
+          LAUNCHER_KEY_ALIAS: ${{ secrets.LAUNCHER_KEY_ALIAS }}
+          LAUNCHER_KEY_PASSWORD: ${{ secrets.LAUNCHER_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ -z "$KEYSTORE_BASE64" || -z "$LAUNCHER_STORE_PASSWORD" || -z "$LAUNCHER_KEY_ALIAS" || -z "$LAUNCHER_KEY_PASSWORD" ]]; then
+            echo "::error::Configure the ThirksLauncher release signing secrets before tagging a release."
+            exit 1
+          fi
+          umask 077
+          export LAUNCHER_KEYSTORE_PATH
+          LAUNCHER_KEYSTORE_PATH=$(mktemp)
+          trap 'rm -f "$LAUNCHER_KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$LAUNCHER_KEYSTORE_PATH"
+          unset KEYSTORE_BASE64
+
+          gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          build_tools="$ANDROID_HOME/build-tools/34.0.0"
+          "$build_tools/apksigner" verify --min-sdk-version 28 "$apk"
+          package_info=$("$build_tools/aapt" dump badging "$apk")
+          [[ "$package_info" == *"name='dev.thirks.launcher'"*"versionName='${GITHUB_REF_NAME#v}'"* ]]
+
+          asset="ThirksLauncher-${GITHUB_REF_NAME#v}.apk"
+          cp "$apk" "$RUNNER_TEMP/$asset"
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/$asset" --verify-tag --latest --generate-notes

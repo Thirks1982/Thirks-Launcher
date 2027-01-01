@@ -91,3 +91,18 @@ Launcher 0.1.13 and ThirksIPTV 0.24.52 add venue and cached UK broadcaster names
 To show saved films and TV shows, enable **Share My Watchlist with ThirksLauncher** under **Settings → Streaming Service Hubs** in ThirksIPTV. The launcher shows up to 20 saved titles, newest first, with artwork from the local cache when available. Select a card to open its title details. Turning off watchlist sharing removes the row.
 
 The launcher reads the versioned `extras_v2` cursor and falls back to `extras_v1` with older ThirksIPTV versions. V2 adds a `detail` column and the `watchlist` kind. Watchlist tiles use `artwork_v1` with arguments `watchlist`, the shared token and `poster`. The same URI grant controls both versions.
+
+## GitHub releases and updates
+
+Download `ThirksLauncher-<version>.apk` from the project's [GitHub Releases](https://github.com/Thirks1982/Thirks-Launcher/releases/latest) for the first install. Subsequent builds signed with the same key install over the current app and keep its settings.
+
+The launcher checks the latest stable release at most once per day while it is open. Under **Settings → Software update**, you can check immediately or turn automatic checks off. When a newer release is available, choose **Download** and confirm the Android installer. Android may first ask you to allow installs from ThirksLauncher. The app verifies the downloaded package name, version and signing certificate before opening the installer.
+
+To publish a signed release, configure these GitHub Actions repository secrets in **Settings → Secrets and variables → Actions**.
+
+- `LAUNCHER_KEYSTORE_BASE64` contains the base64-encoded release keystore.
+- `LAUNCHER_STORE_PASSWORD` contains its store password.
+- `LAUNCHER_KEY_ALIAS` selects the launcher signing key.
+- `LAUNCHER_KEY_PASSWORD` contains the signing key password.
+
+Use the same signing key for every release. To update a previously installed APK in place, use the key from that APK's original build. Keep the keystore and credentials outside Git. Increment both version fields in `app/build.gradle`, then push a tag such as `v0.1.14` matching the version name. The workflow runs the release unit tests, builds the APK and publishes it to GitHub Releases.

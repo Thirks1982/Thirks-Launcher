@@ -44,6 +44,9 @@ class LauncherActivity : Activity() {
         @Volatile internal var visible = false
         internal var lastPausedAt = -1000L
         private const val PICK_WALLPAPER = 1
+        private const val ALLOW_UPDATE_INSTALL = 2
+        private const val UPDATE_INTERVAL = 24 * 60 * 60 * 1000L
+        private val updateLoader = Executors.newSingleThreadExecutor()
         private val loader = Executors.newSingleThreadExecutor()
         private val artLoader = Executors.newFixedThreadPool(2)
         private val backdropLoader = Executors.newSingleThreadExecutor()
@@ -65,6 +68,12 @@ class LauncherActivity : Activity() {
     private var selectedService: String? = null
     private var carousel: Runnable? = null
     private var lastNavigation = 0L
+    private var checkingUpdate = false
+    private var pendingRelease: LauncherRelease? = null
+    private var pendingInstall: java.io.File? = null
+    private var downloadedUpdate: java.io.File? = null
+    private var updateDialog: AlertDialog? = null
+    private val automaticUpdateCheck = Runnable { checkForUpdate(manual = false) }
 
     override fun onUserInteraction() {
         super.onUserInteraction()
@@ -154,6 +163,12 @@ class LauncherActivity : Activity() {
         refreshDiscovery()
         if (initialFrame) updateClock()
         refresh()
+        showAvailableUpdate()
+        downloadedUpdate?.let { apk ->
+            downloadedUpdate = null
+            host.post { if (visible && !isDestroyed) installUpdate(apk) }
+        }
+        host.postDelayed(automaticUpdateCheck, 2000)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -163,6 +178,7 @@ class LauncherActivity : Activity() {
     }
 
     override fun onPause() {
+        host.removeCallbacks(automaticUpdateCheck)
         if (observingDiscovery) {
             contentResolver.unregisterContentObserver(discoveryObserver)
             observingDiscovery = false
@@ -182,6 +198,7 @@ class LauncherActivity : Activity() {
     }
 
     override fun onDestroy() {
+        updateDialog?.dismiss()
         host.removeCallbacks(reveal)
         carousel?.let { host.removeCallbacks(it) }
         artGeneration++
@@ -304,6 +321,13 @@ class LauncherActivity : Activity() {
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == ALLOW_UPDATE_INSTALL) {
+            val apk = pendingInstall
+            pendingInstall = null
+            if (apk != null && packageManager.canRequestPackageInstalls()) installUpdate(apk)
+            else if (apk != null) toast("App installation permission was not enabled")
+            return
+        }
         if (request != PICK_WALLPAPER || result != RESULT_OK) return
         val uri = data?.data ?: return
         val previous = prefs.getString("wallpaper", null)
@@ -1108,10 +1132,101 @@ class LauncherActivity : Activity() {
         choices("Home Controls", actions, compact = true)
     }
 
+    private fun showUpdateSettings() {
+        val automatic = prefs.getBoolean("automatic_updates", true)
+        choices("Software update", listOf(
+            "Check for updates" to { checkForUpdate(manual = true) },
+            (if (automatic) "Turn off automatic checks" else "Turn on automatic checks") to {
+                prefs.edit().putBoolean("automatic_updates", !automatic).apply()
+                if (!automatic) checkForUpdate(manual = false)
+            }
+        ), compact = true)
+    }
+
+    private fun checkForUpdate(manual: Boolean) {
+        if (checkingUpdate) {
+            if (manual) toast("An update check is already running")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong("last_update_check", 0L)
+        if (!manual && (!prefs.getBoolean("automatic_updates", true) || now - last in 0 until UPDATE_INTERVAL)) return
+        val installed = versionLabel
+        checkingUpdate = true
+        prefs.edit().putLong("last_update_check", now).apply()
+        updateLoader.execute {
+            val result = runCatching { LauncherUpdates.check(installed) }
+            runOnUiThread {
+                checkingUpdate = false
+                if (isDestroyed) return@runOnUiThread
+                result.onSuccess { update ->
+                    if (update == null) {
+                        if (manual && visible) toast("No newer GitHub release is available")
+                    } else {
+                        pendingRelease = update
+                        showAvailableUpdate()
+                    }
+                }.onFailure {
+                    if (manual && visible) toast("Could not check GitHub for updates")
+                }
+            }
+        }
+    }
+
+    private fun showAvailableUpdate() {
+        val update = pendingRelease ?: return
+        if (!visible || isFinishing || updateDialog?.isShowing == true) return
+        pendingRelease = null
+        updateDialog = AlertDialog.Builder(this)
+            .setTitle("ThirksLauncher ${update.version} is available")
+            .setMessage("Download the update from GitHub and open the Android installer?")
+            .setNegativeButton("Later", null)
+            .setPositiveButton("Download") { _, _ -> downloadUpdate(update) }
+            .show()
+    }
+
+    private fun downloadUpdate(update: LauncherRelease) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        toast("Downloading ThirksLauncher ${update.version}")
+        updateLoader.execute {
+            val result = runCatching { LauncherUpdates.download(applicationContext, update) }
+            runOnUiThread {
+                checkingUpdate = false
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                result.onSuccess { apk ->
+                    if (visible) installUpdate(apk)
+                    else downloadedUpdate = apk
+                }.onFailure { error ->
+                    if (visible) toast(if (error is IllegalStateException) error.message.orEmpty() else "Could not download the update")
+                }
+            }
+        }
+    }
+
+    private fun installUpdate(apk: java.io.File) {
+        if (packageManager.canRequestPackageInstalls()) {
+            launch(LauncherUpdates.installIntent(this, apk))
+        } else {
+            pendingInstall = apk
+            try {
+                startActivityForResult(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.fromParts("package", packageName, null)), ALLOW_UPDATE_INSTALL)
+            } catch (_: ActivityNotFoundException) {
+                pendingInstall = null
+                toast("Allow app installation for ThirksLauncher in system settings")
+            } catch (_: SecurityException) {
+                pendingInstall = null
+                toast("The system restricted installation from ThirksLauncher")
+            }
+        }
+    }
+
     private fun showSettings() {
         val actions = mutableListOf<Pair<String, () -> Unit>>(
             "Fire TV Settings" to { launch(Intent(Settings.ACTION_SETTINGS)) },
             "Home Controls" to ::showHomeControls,
+            "Software update" to ::showUpdateSettings,
             (if (prefs.getBoolean("rotate_featured", true)) "Pause carousel" else "Resume carousel") to {
                 prefs.edit().putBoolean("rotate_featured", !prefs.getBoolean("rotate_featured", true)).apply()
                 render()
