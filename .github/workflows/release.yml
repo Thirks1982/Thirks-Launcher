@@ -1,6 +1,12 @@
 name: Publish ThirksLauncher
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to retry
+        required: true
+        type: string
   push:
     tags:
       - 'v*'
@@ -10,11 +16,20 @@ permissions:
 
 jobs:
   release:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
       contents: write
     steps:
+      - name: Validate release tag
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -22,8 +37,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-      - name: Install Android SDK packages
-        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Install Android SDK
+        run: |
+          export ANDROID_HOME="$HOME/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fL --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/android-tools.zip
+          unzip -q /tmp/android-tools.zip -d /tmp/android-tools
+          mv /tmp/android-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK" --licenses > /dev/null
+          "$SDK" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
       - name: Build, verify and publish
         env:
           KEYSTORE_BASE64: ${{ secrets.LAUNCHER_KEYSTORE_BASE64 }}
@@ -33,7 +59,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [[ -z "$KEYSTORE_BASE64" || -z "$LAUNCHER_STORE_PASSWORD" || -z "$LAUNCHER_KEY_ALIAS" || -z "$LAUNCHER_KEY_PASSWORD" ]]; then
             echo "::error::Configure the ThirksLauncher release signing secrets before tagging a release."
             exit 1
@@ -50,8 +76,8 @@ jobs:
           build_tools="$ANDROID_HOME/build-tools/34.0.0"
           "$build_tools/apksigner" verify --min-sdk-version 28 "$apk"
           package_info=$("$build_tools/aapt" dump badging "$apk")
-          [[ "$package_info" == *"name='dev.thirks.launcher'"*"versionName='${GITHUB_REF_NAME#v}'"* ]]
+          [[ "$package_info" == *"name='dev.thirks.launcher'"*"versionName='${RELEASE_TAG#v}'"* ]]
 
-          asset="ThirksLauncher-${GITHUB_REF_NAME#v}.apk"
+          asset="ThirksLauncher-${RELEASE_TAG#v}.apk"
           cp "$apk" "$RUNNER_TEMP/$asset"
-          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/$asset" --verify-tag --latest --generate-notes
+          gh release create "$RELEASE_TAG" "$RUNNER_TEMP/$asset" --verify-tag --latest --generate-notes
