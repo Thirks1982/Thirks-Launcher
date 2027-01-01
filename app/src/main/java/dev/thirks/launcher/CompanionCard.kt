@@ -9,7 +9,7 @@ import java.time.format.DateTimeFormatter
 
 internal data class CompanionCard(
     val kind: String, val token: String, val title: String, val detail: String,
-    val progress: Int?, val end: Long
+    val progress: Int?, val end: Long, val extraDetail: String = ""
 ) {
     val key get() = "companion:$kind:$token"
 
@@ -30,11 +30,18 @@ internal data class CompanionCard(
             val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
             val clock = DateTimeFormatter.ofPattern("HH:mm")
             val cards = mutableListOf<CompanionCard>()
-            context.contentResolver.query(uri, null, "extras_v1", null, null)?.use { c ->
+            fun query(version: String) = context.contentResolver.query(uri, null, version, null, null)
+            val detailed = runCatching { query("extras_v2") }.getOrNull()
+            val cursor = if (detailed != null && detailed.getColumnIndex("detail") >= 0) detailed else {
+                detailed?.close()
+                query("extras_v1")
+            }
+            cursor?.use { c ->
                 if (c.getColumnIndex("kind") < 0) return@use
+                val detailsColumn = c.getColumnIndex("detail")
                 fun field(name: String) = c.getString(c.getColumnIndexOrThrow(name)).orEmpty()
                 fun millis(name: String) = c.getLong(c.getColumnIndexOrThrow(name))
-                while (cards.size < 26 && c.moveToNext()) {
+                while (cards.size < 46 && c.moveToNext()) {
                     val kind = field("kind")
                     val token = field("token")
                     val title = field("label")
@@ -57,7 +64,12 @@ internal data class CompanionCard(
                             if (local.toLocalDate() != today || end <= now || end <= start) continue
                             val time = if (now >= start) "LIVE" else clock.format(local)
                             val detail = listOf(time, field("subtitle")).filter { it.isNotBlank() }.joinToString("   ·   ")
-                            cards += CompanionCard(kind, token, title, detail, null, end)
+                            val extra = if (detailsColumn >= 0) c.getString(detailsColumn).orEmpty() else ""
+                            cards += CompanionCard(kind, token, title, detail, null, end, extra)
+                        }
+                        "watchlist" -> {
+                            if (detailsColumn < 0) continue
+                            cards += CompanionCard(kind, token, title, field("subtitle"), null, Long.MAX_VALUE)
                         }
                     }
                 }

@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Drawable
@@ -29,6 +30,7 @@ import android.view.accessibility.AccessibilityManager
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.*
 import org.json.JSONArray
 import java.text.Collator
@@ -45,6 +47,7 @@ class LauncherActivity : Activity() {
         private val loader = Executors.newSingleThreadExecutor()
         private val artLoader = Executors.newFixedThreadPool(2)
         private val backdropLoader = Executors.newSingleThreadExecutor()
+        private val wallpaperLoader = Executors.newSingleThreadExecutor()
         private val discoveryLoader = Executors.newSingleThreadExecutor()
         private val icons = LruCache<String, Drawable.ConstantState>(48)
         private var cachedApps = emptyList<App>()
@@ -72,6 +75,22 @@ class LauncherActivity : Activity() {
     private var discovery = emptyList<DiscoveryShelf.Card>()
     private var companions = emptyList<CompanionCard>()
     private var observingDiscovery = false
+    private var appsReady = false
+    private var discoveryReady = false
+    private var wallpaperReady = false
+    private var initialFrame = false
+    private var wallpaperGeneration = 0
+    private val reveal = Runnable { revealHome() }
+    private val reportDraw = object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+            if (!initialFrame) return false
+            if (visible) {
+                host.viewTreeObserver.removeOnPreDrawListener(this)
+                host.post { if (visible && !isDestroyed) HomeService.onLauncherDrawn?.invoke() }
+            }
+            return true
+        }
+    }
     private val discoveryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = refreshDiscovery()
     }
@@ -84,7 +103,7 @@ class LauncherActivity : Activity() {
                 icons.evictAll()
                 refresh()
             } else {
-                updateClock()
+                if (initialFrame) updateClock()
                 if (observingDiscovery && page == "dock") refreshDiscovery()
             }
         }
@@ -105,7 +124,7 @@ class LauncherActivity : Activity() {
         host.addView(wallpaper, FrameLayout.LayoutParams(-1, -1))
         setContentView(host)
         loadWallpaper()
-        render()
+        host.postDelayed(reveal, 1200)
         registerReceiver(changes, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK)
             addAction(Intent.ACTION_TIME_CHANGED)
@@ -129,13 +148,11 @@ class LauncherActivity : Activity() {
         }
         visible = true
         carousel?.let { host.postDelayed(it, 5000) }
-        host.postOnAnimation {
-            if (!visible || isDestroyed) return@postOnAnimation
-            HomeService.onLauncherDrawn?.invoke()
-            observeDiscovery()
-            refreshDiscovery()
-        }
-        updateClock()
+        host.viewTreeObserver.addOnPreDrawListener(reportDraw)
+        host.invalidate()
+        observeDiscovery()
+        refreshDiscovery()
+        if (initialFrame) updateClock()
         refresh()
     }
 
@@ -151,6 +168,7 @@ class LauncherActivity : Activity() {
             observingDiscovery = false
         }
         carousel?.let { host.removeCallbacks(it) }
+        host.viewTreeObserver.removeOnPreDrawListener(reportDraw)
         discoveryGeneration++
         visible = false
         lastPausedAt = SystemClock.uptimeMillis()
@@ -164,6 +182,7 @@ class LauncherActivity : Activity() {
     }
 
     override fun onDestroy() {
+        host.removeCallbacks(reveal)
         carousel?.let { host.removeCallbacks(it) }
         artGeneration++
         unregisterReceiver(changes)
@@ -190,6 +209,17 @@ class LauncherActivity : Activity() {
         }.isSuccess
     }
 
+    private fun revealHome() {
+        if (initialFrame) return
+        initialFrame = true
+        host.removeCallbacks(reveal)
+        render()
+    }
+
+    private fun maybeRevealHome() {
+        if (appsReady && discoveryReady && wallpaperReady) revealHome()
+    }
+
     private fun refreshDiscovery() {
         val ticket = ++discoveryGeneration
         val enabled = prefs.getBoolean("discovery", true)
@@ -197,11 +227,13 @@ class LauncherActivity : Activity() {
             val result = if (enabled) DiscoveryShelf.read(applicationContext) else emptyList()
             val rows = if (enabled) CompanionCard.read(applicationContext) else emptyList()
             runOnUiThread {
-                if (!isDestroyed && ticket == discoveryGeneration && (discovery != result || companions != rows)) {
-                    companions = rows
-                    discovery = result
-                    if (page == "dock") render()
-                }
+                if (isDestroyed || ticket != discoveryGeneration) return@runOnUiThread
+                val changed = discovery != result || companions != rows
+                companions = rows
+                discovery = result
+                discoveryReady = true
+                if (initialFrame && changed && page == "dock") render()
+                else maybeRevealHome()
             }
         }
     }
@@ -227,35 +259,44 @@ class LauncherActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || ticket != generation) return@runOnUiThread
                 cachedApps = updated
-                if (apps != updated) {
-                    apps = updated
-                    render()
-                }
+                val changed = apps != updated
+                apps = updated
+                appsReady = true
+                if (initialFrame && changed) render() else maybeRevealHome()
             }
         }
     }
 
     private fun loadWallpaper() {
+        val ticket = ++wallpaperGeneration
         val selected = prefs.getString("wallpaper", null)
         if (selected == null) {
             wallpaper.setImageDrawable(null)
+            wallpaperReady = true
+            maybeRevealHome()
             return
         }
         val metrics = resources.displayMetrics
-        val maxWidth = metrics.widthPixels.coerceAtMost(1920)
-        val maxHeight = metrics.heightPixels.coerceAtMost(1080)
-        loader.execute {
+        val maxWidth = metrics.widthPixels.coerceIn(1, 3840)
+        val maxHeight = metrics.heightPixels.coerceIn(1, 2160)
+        wallpaperLoader.execute {
             val bitmap = runCatching {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, Uri.parse(selected))) { decoder, info, _ ->
-                    val scale = minOf(1.0, maxWidth.toDouble() / info.size.width,
-                        maxHeight.toDouble() / info.size.height)
-                    decoder.setTargetSize((info.size.width * scale).roundToInt().coerceAtLeast(1),
-                        (info.size.height * scale).roundToInt().coerceAtLeast(1))
+                    val crop = wallpaperCrop(info.size.width, info.size.height, maxWidth, maxHeight)
+                    decoder.setTargetSize(crop.width, crop.height)
+                    val left = (crop.width - crop.cropWidth) / 2
+                    val top = (crop.height - crop.cropHeight) / 2
+                    decoder.setCrop(Rect(left, top, left + crop.cropWidth, top + crop.cropHeight))
                 }
             }.getOrNull()
             runOnUiThread {
-                if (!isDestroyed && prefs.getString("wallpaper", null) == selected) {
+                if (!isDestroyed && ticket == wallpaperGeneration) {
+                    wallpaper.scaleType = if (bitmap != null &&
+                        (bitmap.width < maxWidth || bitmap.height < maxHeight)) ImageView.ScaleType.CENTER_INSIDE
+                    else ImageView.ScaleType.CENTER_CROP
                     wallpaper.setImageBitmap(bitmap)
+                    wallpaperReady = true
+                    maybeRevealHome()
                 }
             }
         }
@@ -320,6 +361,7 @@ class LauncherActivity : Activity() {
     }
 
     private fun render() {
+        if (!initialFrame) return
         carousel?.let { host.removeCallbacks(it) }
         carousel = null
         while (host.childCount > 1) host.removeViewAt(1)
@@ -390,6 +432,7 @@ class LauncherActivity : Activity() {
         } else if (page == "dock") {
             val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             companionRow(screen, focus, "resume")
+            companionRow(screen, focus, "watchlist")
             companionRow(screen, focus, "sport")
             root.addView(ScrollView(this).apply {
                 isFocusable = false
@@ -527,11 +570,16 @@ class LauncherActivity : Activity() {
     private fun companionRow(screen: LinearLayout, focus: MutableMap<String, View>, kind: String) {
         val items = companions.filter { it.kind == kind }
         if (items.isEmpty()) return
-        val heading = if (kind == "resume") "Continue Watching" else "Sports Today"
+        val heading = when (kind) {
+            "resume" -> "Continue Watching"
+            "watchlist" -> "My Watchlist"
+            else -> "Sports Today"
+        }
         screen.addView(text(heading, 15f).apply { setTypeface(typeface, Typeface.BOLD) })
         val strip = LinearLayout(this)
         for (item in items) {
             val resume = item.progress != null
+            val watchlist = kind == "watchlist"
             val card = FrameLayout(this).apply {
                 isFocusable = true
                 background = focusBackground()
@@ -542,7 +590,7 @@ class LauncherActivity : Activity() {
                 clipToOutline = true
             }
             card.addView(surface, FrameLayout.LayoutParams(-1, -1))
-            if (resume) {
+            if (resume || watchlist) {
                 val image = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
                 surface.addView(image, FrameLayout.LayoutParams(-1, -1))
                 surface.addView(View(this).apply {
@@ -552,7 +600,7 @@ class LauncherActivity : Activity() {
                 val ticket = artGeneration
                 artLoader.execute {
                     if (ticket != artGeneration) return@execute
-                    val bitmap = DiscoveryShelf.resumeImage(applicationContext, item.token) ?: return@execute
+                    val bitmap = DiscoveryShelf.companionImage(applicationContext, kind, item.token) ?: return@execute
                     runOnUiThread {
                         if (ticket == artGeneration && !isDestroyed) image.setImageBitmap(bitmap)
                     }
@@ -560,7 +608,7 @@ class LauncherActivity : Activity() {
             }
             val caption = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = if (resume) Gravity.BOTTOM else Gravity.CENTER_VERTICAL
+                gravity = if (resume || watchlist) Gravity.BOTTOM else Gravity.CENTER_VERTICAL
                 setPadding(dp(9), dp(4), dp(9), dp(5))
                 addView(text(item.title, 14f).apply {
                     maxLines = if (resume) 1 else 2
@@ -572,6 +620,12 @@ class LauncherActivity : Activity() {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 })
+                if (item.extraDetail.isNotBlank()) {
+                    addView(text(item.extraDetail, 11f, 0xffd3dce6.toInt()).apply {
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
                 item.progress?.let { percent ->
                     addView(ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
                         max = 100
@@ -594,8 +648,8 @@ class LauncherActivity : Activity() {
                 }
             }
             focus[item.key] = card
-            val width = if (resume) 176 else 216
-            val height = if (resume) 99 else 82
+            val width = if (resume || watchlist) 176 else 216
+            val height = if (resume || watchlist || item.extraDetail.isNotBlank()) 108 else 82
             strip.addView(card, LinearLayout.LayoutParams(dp(width), dp(height)).apply {
                 marginEnd = dp(8)
                 if (resume) {
@@ -647,12 +701,6 @@ class LauncherActivity : Activity() {
             addView(screen)
         }
         root.addView(viewport, LinearLayout.LayoutParams(-1, 0, 1f))
-        val backdrop = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-        host.addView(backdrop, 1, FrameLayout.LayoutParams(-1, -1))
-        host.addView(View(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0xf0060c16.toInt(), 0x9a09101d.toInt(), 0x1909101d))
-        }, 2, FrameLayout.LayoutParams(-1, -1))
         root.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(0x84050a12.toInt(), 0x14050a12, 0xbb050a12.toInt(), 0xb0050a12.toInt()))
         val hero = LinearLayout(this).apply {
@@ -683,8 +731,11 @@ class LauncherActivity : Activity() {
         hero.addView(name)
         if (!compact) hero.addView(synopsis)
         focus["hero"] = hero
-        screen.addView(hero, LinearLayout.LayoutParams((resources.displayMetrics.widthPixels * .62f).toInt(),
-            dp(if (compact) 88 else 132)))
+        val backdrop = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_INSIDE }
+        screen.addView(LinearLayout(this).apply {
+            addView(hero, LinearLayout.LayoutParams(0, -1, 0.62f))
+            addView(backdrop, LinearLayout.LayoutParams(0, -1, 0.38f).apply { marginStart = dp(12) })
+        }, LinearLayout.LayoutParams(-1, dp(if (compact) 88 else 132)))
         val services = LinearLayout(this)
         val serviceResources = runCatching {
             packageManager.getResourcesForApplication("com.thirks.iptv")
@@ -755,6 +806,7 @@ class LauncherActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
 
         companionRow(screen, focus, "resume")
+        companionRow(screen, focus, "watchlist")
 
         fun preview(card: DiscoveryShelf.Card) {
             featuredCardKey = card.focusKey
@@ -762,6 +814,7 @@ class LauncherActivity : Activity() {
             metadata.text = listOf(card.service, if (card.id.startsWith("tv/")) "TV series" else "Movie",
                 card.year).filter { it.isNotBlank() }.joinToString("   ·   ")
             synopsis.text = card.overview
+            backdrop.setImageDrawable(null)
             backdropLoader.execute {
                 if (ticket != artGeneration || featuredCardKey != card.focusKey) return@execute
                 val image = DiscoveryShelf.artwork(applicationContext, card, "backdrop")

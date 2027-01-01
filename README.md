@@ -58,7 +58,7 @@ ThirksIPTV 0.24.48 supplies cached artwork. The additional Hub shortcuts and Fea
 
 Select a service logo to filter both rows and the carousel. Select **All** or press Back to clear the filter. Hold OK or long-press a logo to open that service’s Streaming Hub in ThirksIPTV directly. Only services with current shared titles appear. The launcher uses the installed ThirksIPTV logo resources with a text fallback. With the optional 0.24.49 companion, pressing the selected service again opens its Hub. Use **Settings → Pause carousel** to stop automatic rotation. The Featured carousel combines visible Hub picks and rotates every five seconds while idle. Browsing a poster or focusing the banner pauses rotation. Select the banner to open details. With older caches the carousel uses the selected category until you revisit a Hub. Scroll down for a second category when it has additional titles.
 
-The provider grants read access to the launcher on one local URI. Each visited Hub keeps up to 12 titles per category for seven days. Only the shared titles can request thumbnails or backdrops. Missing artwork falls back to the cached poster or title. The launcher keeps a bounded in-memory image cache and makes no Internet requests. Turn sharing off in ThirksIPTV to revoke access or hide Discovery in launcher settings.
+The provider grants read access to the launcher on one local URI. Each visited Hub keeps up to 12 titles per category for seven days. Only the shared titles can request thumbnails or backdrops. Featured artwork stays beside the preview text and uses the cached poster when a landscape image is unavailable. A local wallpaper can fill the screen when it has enough pixels for the crop. Smaller photos fit within the screen. The launcher keeps a bounded in-memory image cache and makes no Internet requests. Turn sharing off in ThirksIPTV to revoke access or hide Discovery in launcher settings.
 
 ## Device status
 
@@ -83,3 +83,11 @@ The existing cards URI accepts selection `extras_v1`. Each row contains kind (re
 Launcher 0.1.11 and ThirksIPTV 0.24.50 reuse the existing Continue Watching grant. The launcher requests a thumbnail via `artwork_v1` with arguments `resume`, the shared token and `backdrop`. ThirksIPTV checks that the title is still shared before reading its local image cache. The launcher receives a JPEG and never needs the source URL. The optional subtitle field carries the episode number.
 
 Visit ThirksIPTV Home and scroll to Continue Watching to populate missing images. After a cold start the catalogue may be unavailable until ThirksIPTV opens. When the backdrop is missing, the launcher can show cached cover art or a text tile. Resume works independently of the image.
+
+### Detailed fixtures and My Watchlist
+
+Launcher 0.1.13 and ThirksIPTV 0.24.52 add venue and cached UK broadcaster names to Sports Today when available. Select a fixture to open its details in Sports Centre.
+
+To show saved films and TV shows, enable **Share My Watchlist with ThirksLauncher** under **Settings → Streaming Service Hubs** in ThirksIPTV. The launcher shows up to 20 saved titles, newest first, with artwork from the local cache when available. Select a card to open its title details. Turning off watchlist sharing removes the row.
+
+The launcher reads the versioned `extras_v2` cursor and falls back to `extras_v1` with older ThirksIPTV versions. V2 adds a `detail` column and the `watchlist` kind. Watchlist tiles use `artwork_v1` with arguments `watchlist`, the shared token and `poster`. The same URI grant controls both versions.

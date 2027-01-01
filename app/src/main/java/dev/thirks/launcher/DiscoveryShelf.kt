@@ -36,8 +36,10 @@ internal object DiscoveryShelf {
         return image(context, key, arrayOf(card.service, card.id, type))
     }
 
-    fun resumeImage(context: Context, token: String) =
-        image(context, "resume:$token", arrayOf("resume", token, "backdrop"))
+    fun companionImage(context: Context, kind: String, token: String): Bitmap? {
+        val type = if (kind == "watchlist") "poster" else "backdrop"
+        return image(context, "$kind:$token", arrayOf(kind, token, type))
+    }
 
     private fun image(context: Context, key: String, args: Array<String>): Bitmap? {
         images.get(key)?.let { return it }
